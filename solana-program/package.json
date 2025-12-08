@@ -1,0 +1,21 @@
+{
+  "name": "thetenacity-solana-audit-log",
+  "version": "1.0.0",
+  "description": "Solana program for audit logging in TheTenacity Smart Access Scheduling System",
+  "scripts": {
+    "build": "anchor build",
+    "test": "anchor test",
+    "deploy:local": "anchor deploy --provider.cluster localnet",
+    "deploy:devnet": "anchor deploy --provider.cluster devnet",
+    "deploy:mainnet": "anchor deploy --provider.cluster mainnet",
+    "verify": "anchor verify"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.29.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  }
+}
+

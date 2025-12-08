@@ -1,0 +1,66 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Testing
+coverage/
+*.log
+
+# Production
+build/
+dist/
+.next/
+out/
+
+# Environment variables
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Database
+*.db
+*.sqlite
+
+# Docker
+docker-compose.override.yml
+
+# Prisma
+backend/prisma/migrations/
+
+# Blockchain
+contracts/artifacts/
+contracts/cache/
+contracts/typechain-types/
+
+# Solana
+solana-program/target/
+solana-program/.anchor/
+solana-program/deployments/
+solana-program/*.json
+!solana-program/package.json
+!solana-program/Anchor.toml
+!solana-program/Cargo.toml
+*.keypair.json
+keypair.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
