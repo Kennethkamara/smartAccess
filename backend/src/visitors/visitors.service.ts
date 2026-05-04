@@ -1,47 +1,40 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { SupabaseService } from '../supabase/supabase.service';
 import { QrCodeService } from '../qr-code/qr-code.service';
 import { BlockchainService } from '../blockchain/blockchain.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FacilityWebSocketGateway } from '../websocket/websocket.gateway';
 import { CreateVisitorDto } from './dto/create-visitor.dto';
 import { UpdateVisitorStatusDto } from './dto/update-visitor-status.dto';
-import { VisitorStatus } from '@prisma/client';
-import * as QRCode from 'qrcode';
 import * as bcrypt from 'bcryptjs';
 
 @Injectable()
 export class VisitorsService {
   constructor(
-    private prisma: PrismaService,
+    private supabaseService: SupabaseService,
     private qrCodeService: QrCodeService,
     private blockchainService: BlockchainService,
     private notificationsService: NotificationsService,
     private wsGateway: FacilityWebSocketGateway,
   ) {}
 
-  /**
-   * Create a new visitor registration.
-   * Creates a visitor user account if it doesn't exist, generates QR code,
-   * and sends notification to the host.
-   * 
-   * @param createVisitorDto - Visitor registration data
-   * @param userId - ID of the user creating the registration
-   * @returns Created visitor registration with QR code
-   */
+  private get client() {
+    return this.supabaseService.getClient();
+  }
+
   async create(createVisitorDto: CreateVisitorDto, userId: string) {
-    // Check if visitor user account already exists
-    let visitor = await this.prisma.user.findUnique({
-      where: { email: createVisitorDto.email },
-    });
+    // 1. Handle Visitor User Account
+    let { data: visitor } = await this.client
+      .from('users')
+      .select('id, email')
+      .eq('email', createVisitorDto.email)
+      .single();
 
     if (!visitor) {
-      // Create new visitor user account with temporary password
-      // Visitor will need to set their password on first login
       const tempPassword = await bcrypt.hash('TempVisitor123!', 10);
-      
-      visitor = await this.prisma.user.create({
-        data: {
+      const { data: newUser, error: createError } = await this.client
+        .from('users')
+        .insert({
           email: createVisitorDto.email,
           password: tempPassword,
           firstName: createVisitorDto.firstName,
@@ -50,24 +43,18 @@ export class VisitorsService {
           nin: createVisitorDto.nin,
           passport: createVisitorDto.passport,
           role: 'VISITOR',
-        },
-      });
+        })
+        .select()
+        .single();
+      
+      if (createError) throw new BadRequestException(createError.message);
+      visitor = newUser;
     }
 
-    // Generate initial QR code (will be updated with registration ID)
-    const qrData = {
-      visitorId: visitor.id,
-      registrationId: null, // Will be set after registration is created
-      timestamp: new Date().toISOString(),
-    };
-
-    const qrCode = await this.qrCodeService.generateQRCode(JSON.stringify(qrData));
-    const qrCodeExpiry = new Date();
-    qrCodeExpiry.setDate(qrCodeExpiry.getDate() + 1); // QR code valid for 1 day
-
-    // Create visitor registration record
-    const registration = await this.prisma.visitorRegistration.create({
-      data: {
+    // 2. Initial Registration Record
+    const { data: registration, error: regError } = await this.client
+      .from('visitor_registrations')
+      .insert({
         visitorId: visitor.id,
         purpose: createVisitorDto.purpose,
         hostName: createVisitorDto.hostName,
@@ -75,341 +62,141 @@ export class VisitorsService {
         hostPhone: createVisitorDto.hostPhone,
         ministry: createVisitorDto.ministry,
         department: createVisitorDto.department,
-        expectedDate: new Date(createVisitorDto.expectedDate),
+        expectedDate: createVisitorDto.expectedDate,
         expectedTime: createVisitorDto.expectedTime,
-        status: VisitorStatus.PENDING,
-        qrCode,
-        qrCodeExpiry,
-        idDocumentUrl: createVisitorDto.idDocumentUrl,
-      },
-      include: {
-        visitor: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-          },
-        },
-      },
-    });
+        status: 'PENDING',
+      })
+      .select(`
+        *,
+        visitor:users!visitorId (id, email, firstName, lastName, phone)
+      `)
+      .single();
 
-    // Update QR code with the actual registration ID
-    const updatedQrData = {
-      ...qrData,
+    if (regError) throw new BadRequestException(regError.message);
+
+    // 3. Generate and Update QR Code
+    const qrData = {
+      visitorId: visitor.id,
       registrationId: registration.id,
+      timestamp: new Date().toISOString(),
     };
-    const updatedQrCode = await this.qrCodeService.generateQRCode(JSON.stringify(updatedQrData));
+    const qrCode = await this.qrCodeService.generateQRCode(JSON.stringify(qrData));
+    
+    const { data: updatedReg } = await this.client
+      .from('visitor_registrations')
+      .update({ qrCode })
+      .eq('id', registration.id)
+      .select()
+      .single();
 
-    // Save the updated QR code to the registration
-    await this.prisma.visitorRegistration.update({
-      where: { id: registration.id },
-      data: { qrCode: updatedQrCode },
-    });
-
-    // Send email notification to the host about the new visitor request
+    // 4. Notifications
     await this.notificationsService.sendEmail({
       to: createVisitorDto.hostEmail,
       subject: 'New Visitor Registration Request',
-      text: `You have a new visitor registration request from ${createVisitorDto.firstName} ${createVisitorDto.lastName}`,
+      text: `You have a new visitor request from ${createVisitorDto.firstName} ${createVisitorDto.lastName}`,
     });
 
-    const result = {
-      ...registration,
-      qrCode: updatedQrCode,
-    };
+    this.wsGateway.broadcastVisitorEvent('visitor-created', updatedReg);
 
-    // Broadcast real-time update via WebSocket
-    this.wsGateway.broadcastVisitorEvent('visitor-created', result);
-
-    return result;
+    return updatedReg;
   }
 
-  /**
-   * Retrieve all visitor registrations with optional filtering.
-   * 
-   * @param filters - Optional filters for status and date
-   * @returns Array of visitor registrations
-   */
-  async findAll(filters?: { status?: VisitorStatus; date?: string }) {
-    const where: any = {};
+  async findAll(filters?: { status?: string; date?: string }) {
+    let query = this.client
+      .from('visitor_registrations')
+      .select('*, visitor:users!visitorId (id, email, firstName, lastName, phone)');
 
-    if (filters?.status) {
-      where.status = filters.status;
-    }
+    if (filters?.status) query = query.eq('status', filters.status);
+    if (filters?.date) query = query.eq('expectedDate', filters.date);
 
-    if (filters?.date) {
-      where.expectedDate = {
-        gte: new Date(filters.date),
-        lt: new Date(new Date(filters.date).setDate(new Date(filters.date).getDate() + 1)),
-      };
-    }
-
-    return this.prisma.visitorRegistration.findMany({
-      where,
-      include: {
-        visitor: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-          },
-        },
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
+    const { data, error } = await query.order('createdAt', { ascending: false });
+    if (error) throw error;
+    return data;
   }
 
-  /**
-   * Get all visitor registrations for the authenticated user.
-   * 
-   * @param userId - ID of the authenticated user
-   * @returns Array of visitor registrations for the user
-   */
   async findMyRegistrations(userId: string) {
-    // Verify user exists
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
+    const { data, error } = await this.client
+      .from('visitor_registrations')
+      .select('*, visitor:users!visitorId (id, email, firstName, lastName, phone)')
+      .eq('visitorId', userId)
+      .order('createdAt', { ascending: false });
 
-    if (!user) {
-      return [];
-    }
-
-    // Return all visitor registrations for this user
-    return this.prisma.visitorRegistration.findMany({
-      where: {
-        visitorId: userId,
-      },
-      include: {
-        visitor: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-          },
-        },
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
+    if (error) throw error;
+    return data;
   }
 
   async findOne(id: string) {
-    const registration = await this.prisma.visitorRegistration.findUnique({
-      where: { id },
-      include: {
-        visitor: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-            nin: true,
-            passport: true,
-          },
-        },
-      },
-    });
+    const { data, error } = await this.client
+      .from('visitor_registrations')
+      .select('*, visitor:users!visitorId (id, email, firstName, lastName, phone, nin, passport)')
+      .eq('id', id)
+      .single();
 
-    if (!registration) {
-      throw new NotFoundException('Visitor registration not found');
-    }
-
-    return registration;
+    if (error || !data) throw new NotFoundException('Visitor registration not found');
+    return data;
   }
 
-  /**
-   * Update visitor registration status (approve, reject, check-in, check-out).
-   * Handles blockchain logging and real-time notifications.
-   * 
-   * @param id - Visitor registration ID
-   * @param updateDto - Status update data
-   * @param securityPersonnelId - ID of security personnel performing the action
-   * @returns Updated visitor registration
-   */
   async updateStatus(id: string, updateDto: UpdateVisitorStatusDto, securityPersonnelId: string) {
     const registration = await this.findOne(id);
 
-    // Handle check-in status
-    if (updateDto.status === VisitorStatus.CHECKED_IN) {
-      if (registration.status !== VisitorStatus.APPROVED) {
-        throw new BadRequestException('Visitor must be approved before check-in');
-      }
+    const updateData: any = { status: updateDto.status };
+    if (updateDto.rejectionReason) updateData.rejectionReason = updateDto.rejectionReason;
+    
+    if (updateDto.status === 'CHECKED_IN') {
+      updateData.checkedInAt = new Date();
+      updateData.checkedInBy = securityPersonnelId;
+    } else if (updateDto.status === 'CHECKED_OUT') {
+      updateData.checkedOutAt = new Date();
+    }
 
-      // Verify QR code if provided
-      if (updateDto.qrCode && updateDto.qrCode !== registration.qrCode) {
-        throw new BadRequestException('Invalid QR code');
-      }
+    const { data: updated, error } = await this.client
+      .from('visitor_registrations')
+      .update(updateData)
+      .eq('id', id)
+      .select()
+      .single();
 
-      // Validate QR code hasn't expired
-      if (registration.qrCodeExpiry && new Date() > registration.qrCodeExpiry) {
-        throw new BadRequestException('QR code has expired');
-      }
+    if (error) throw new BadRequestException(error.message);
 
-      const updated = await this.prisma.visitorRegistration.update({
-        where: { id },
-        data: {
-          status: VisitorStatus.CHECKED_IN,
-          checkedInAt: new Date(),
-          checkedInBy: securityPersonnelId,
-        },
-      });
-
-      // Log check-in event to blockchain for audit trail
+    // Blockchain logging for security events
+    if (['CHECKED_IN', 'CHECKED_OUT'].includes(updateDto.status)) {
       const txHash = await this.blockchainService.logEvent({
-        eventType: 'VISITOR_CHECK_IN',
+        eventType: `VISITOR_${updateDto.status}`,
         entityType: 'VisitorRegistration',
         entityId: id,
-        details: {
-          visitorId: registration.visitorId,
-          checkedInBy: securityPersonnelId,
-          timestamp: new Date().toISOString(),
-        },
+        details: { visitorId: registration.visitorId, timestamp: new Date().toISOString() },
       });
+      
+      await this.client
+        .from('visitor_registrations')
+        .update({ blockchainTxHash: txHash })
+        .eq('id', id);
 
-      // Store blockchain transaction hash
-      await this.prisma.visitorRegistration.update({
-        where: { id },
-        data: { blockchainTxHash: txHash },
-      });
-
-      // Create audit log entry in database
-      await this.prisma.auditLog.create({
-        data: {
-          userId: securityPersonnelId,
-          action: 'VISITOR_CHECK_IN',
-          entityType: 'VisitorRegistration',
-          entityId: id,
-          details: {
-            visitorId: registration.visitorId,
-            timestamp: new Date().toISOString(),
-          },
-          blockchainTxHash: txHash,
-        },
-      });
-
-      // Broadcast real-time update via WebSocket
-      this.wsGateway.broadcastVisitorEvent('visitor-checked-in', updated);
-
-      return updated;
-    }
-
-    // Handle check-out status
-    if (updateDto.status === VisitorStatus.CHECKED_OUT) {
-      if (registration.status !== VisitorStatus.CHECKED_IN) {
-        throw new BadRequestException('Visitor must be checked in before check-out');
-      }
-
-      const updated = await this.prisma.visitorRegistration.update({
-        where: { id },
-        data: {
-          status: VisitorStatus.CHECKED_OUT,
-          checkedOutAt: new Date(),
-        },
-      });
-
-      // Log check-out event to blockchain
-      const txHash = await this.blockchainService.logEvent({
-        eventType: 'VISITOR_CHECK_OUT',
+      // Audit Log
+      await this.client.from('audit_logs').insert({
+        userId: securityPersonnelId,
+        action: `VISITOR_${updateDto.status}`,
         entityType: 'VisitorRegistration',
         entityId: id,
-        details: {
-          visitorId: registration.visitorId,
-          timestamp: new Date().toISOString(),
-        },
-      });
-
-      // Store blockchain transaction hash
-      await this.prisma.visitorRegistration.update({
-        where: { id },
-        data: { blockchainTxHash: txHash },
-      });
-
-      // Broadcast real-time update via WebSocket
-      this.wsGateway.broadcastVisitorEvent('visitor-checked-out', updated);
-
-      return updated;
-    }
-
-    // Handle APPROVED or REJECTED status updates
-    const updated = await this.prisma.visitorRegistration.update({
-      where: { id },
-      data: {
-        status: updateDto.status,
-        rejectionReason: updateDto.rejectionReason,
-      },
-      include: {
-        visitor: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            phone: true,
-          },
-        },
-      },
-    });
-
-    // Send email notification to visitor if approved
-    if (updateDto.status === VisitorStatus.APPROVED) {
-      await this.notificationsService.sendEmail({
-        to: registration.visitor.email,
-        subject: 'Visitor Registration Approved',
-        text: `Your visitor registration for ${registration.expectedDate} has been approved.`,
+        blockchainTxHash: txHash,
+        details: { visitorId: registration.visitorId }
       });
     }
 
-    // Broadcast real-time update via WebSocket
     this.wsGateway.broadcastVisitorEvent('visitor-status-updated', updated);
-
     return updated;
   }
 
-  /**
-   * Verify a QR code and return the associated visitor registration.
-   * Validates QR code format, expiry, and visitor status.
-   * 
-   * @param qrCode - QR code string to verify
-   * @returns Visitor registration if valid
-   * @throws BadRequestException if QR code is invalid or expired
-   */
   async verifyQrCode(qrCode: string) {
-    try {
-      const qrData = JSON.parse(await this.qrCodeService.verifyQRCode(qrCode));
-      const registration = await this.prisma.visitorRegistration.findUnique({
-        where: { id: qrData.registrationId },
-        include: {
-          visitor: true,
-        },
-      });
+    const { data: registration, error } = await this.client
+      .from('visitor_registrations')
+      .select('*, visitor:users!visitorId (*)')
+      .eq('qrCode', qrCode)
+      .single();
 
-      if (!registration) {
-        throw new NotFoundException('Invalid QR code');
-      }
+    if (error || !registration) throw new BadRequestException('Invalid QR code');
+    if (registration.status !== 'APPROVED') throw new BadRequestException(`Status is ${registration.status}`);
 
-      if (registration.qrCodeExpiry && new Date() > registration.qrCodeExpiry) {
-        throw new BadRequestException('QR code has expired');
-      }
-
-      if (registration.status !== VisitorStatus.APPROVED) {
-        throw new BadRequestException(`Visitor status is ${registration.status}`);
-      }
-
-      return registration;
-    } catch (error) {
-      throw new BadRequestException('Invalid QR code');
-    }
+    return registration;
   }
 }
-

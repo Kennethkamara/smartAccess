@@ -16,7 +16,7 @@ import { VerifyVehicleDto } from './dto/verify-vehicle.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { UserRole, VehicleStatus } from '@prisma/client';
+import { UserRole, VehicleStatus } from '../common/enums';
 
 @ApiTags('vehicles')
 @Controller('vehicles')

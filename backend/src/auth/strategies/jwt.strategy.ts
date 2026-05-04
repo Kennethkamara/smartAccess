@@ -2,21 +2,18 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../../prisma/prisma.service';
+import { SupabaseService } from '../../supabase/supabase.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     private configService: ConfigService,
-    private prisma: PrismaService,
+    private supabaseService: SupabaseService,
   ) {
     const jwtSecret = configService.get<string>('JWT_SECRET');
     
     if (!jwtSecret) {
-      throw new Error(
-        'JWT_SECRET is not configured. Please set JWT_SECRET in your .env file. ' +
-        'Generate one using: openssl rand -base64 32 (or PowerShell: [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 })))'
-      );
+      throw new Error('JWT_SECRET is not configured');
     }
     
     super({
@@ -27,26 +24,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-        ministry: true,
-        department: true,
-        position: true,
-        isActive: true,
-      },
-    });
+    const { data: user, error } = await this.supabaseService.getClient()
+      .from('users')
+      .select('id, email, firstName, lastName, role, ministry, department, position, isActive')
+      .eq('id', payload.sub)
+      .single();
 
-    if (!user || !user.isActive) {
+    if (error || !user || !user.isActive) {
       throw new UnauthorizedException('User not found or inactive');
     }
 
     return user;
   }
 }
-

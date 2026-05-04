@@ -1,30 +1,22 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { UserRole } from '@prisma/client';
+import { SupabaseService } from '../supabase/supabase.service';
 
 @Injectable()
 export class UsersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private supabaseService: SupabaseService) {}
+
+  private get client() {
+    return this.supabaseService.getClient();
+  }
 
   async findOne(id: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        phone: true,
-        role: true,
-        ministry: true,
-        department: true,
-        position: true,
-        isActive: true,
-        createdAt: true,
-      },
-    });
+    const { data: user, error } = await this.client
+      .from('users')
+      .select('*')
+      .eq('id', id)
+      .single();
 
-    if (!user) {
+    if (error || !user) {
       throw new NotFoundException('User not found');
     }
 
@@ -32,48 +24,39 @@ export class UsersService {
   }
 
   async findByEmail(email: string) {
-    return this.prisma.user.findUnique({
-      where: { email },
-    });
+    const { data: user } = await this.client
+      .from('users')
+      .select('*')
+      .eq('email', email)
+      .single();
+    
+    return user;
   }
 
-  async findAll(role?: UserRole, ministry?: string) {
-    return this.prisma.user.findMany({
-      where: {
-        ...(role && { role }),
-        ...(ministry && { ministry }),
-        isActive: true,
-      },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-        ministry: true,
-        department: true,
-        position: true,
-      },
-    });
+  async findAll(role?: string, ministry?: string) {
+    let query = this.client.from('users').select('*').eq('isActive', true);
+    
+    if (role) query = query.eq('role', role);
+    if (ministry) query = query.eq('ministry', ministry);
+
+    const { data: users, error } = await query;
+    
+    if (error) throw error;
+    return users;
   }
 
   async findGovernmentEmployees(ministry?: string) {
-    return this.prisma.user.findMany({
-      where: {
-        role: UserRole.GOVERNMENT_EMPLOYEE,
-        ...(ministry && { ministry }),
-        isActive: true,
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-        ministry: true,
-        department: true,
-        position: true,
-      },
-    });
+    let query = this.client
+      .from('users')
+      .select('*')
+      .eq('role', 'GOVERNMENT_EMPLOYEE')
+      .eq('isActive', true);
+
+    if (ministry) query = query.eq('ministry', ministry);
+
+    const { data: users, error } = await query;
+    
+    if (error) throw error;
+    return users;
   }
 }
-

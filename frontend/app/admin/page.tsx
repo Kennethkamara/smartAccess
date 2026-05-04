@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useAuthStore } from "@/lib/store";
 import Navigation from "@/components/Navigation";
+import Link from "next/link";
 import {
   BarChart,
   Bar,
@@ -19,6 +20,7 @@ import {
   Cell,
   ResponsiveContainer,
 } from "recharts";
+import { ArrowLeft } from "lucide-react";
 
 export default function AdminPage() {
   const router = useRouter();
@@ -70,9 +72,15 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-blue-50 to-indigo-50">
-      <Navigation />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
-        <div className="mb-6 sm:mb-8">
+        <div className="mb-8">
+          <Link 
+            href="/dashboard" 
+            className="inline-flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-bold mb-4 bg-white px-4 py-2 rounded-xl shadow-sm border border-blue-50 transition-all hover:translate-x-[-4px]"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Dashboard</span>
+          </Link>
           <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-gray-900">Admin Dashboard</h1>
           <p className="text-sm sm:text-base text-gray-600 mt-1">System analytics and management</p>
         </div>

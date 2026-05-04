@@ -1,166 +1,177 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { SupabaseService } from '../supabase/supabase.service';
 
 @Injectable()
 export class AdminService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private supabaseService: SupabaseService) {}
+
+  private get client() {
+    return this.supabaseService.getClient();
+  }
 
   async getDashboardStats() {
     const [
-      totalVisitors,
-      pendingVisitors,
-      checkedInVisitors,
-      totalVehicles,
-      approvedVehicles,
-      totalDesks,
-      availableDesks,
-      totalMeetingRooms,
-      availableMeetingRooms,
-      totalAppointments,
-      pendingAppointments,
-      approvedAppointments,
+      { count: totalVisitors },
+      { count: pendingVisitors },
+      { count: checkedInVisitors },
+      { count: totalVehicles },
+      { count: approvedVehicles },
+      { count: totalDesks },
+      { count: availableDesks },
+      { count: totalMeetingRooms },
+      { count: availableMeetingRooms },
+      { count: totalAppointments },
+      { count: pendingAppointments },
+      { count: approvedAppointments },
     ] = await Promise.all([
-      this.prisma.visitorRegistration.count(),
-      this.prisma.visitorRegistration.count({ where: { status: 'PENDING' } }),
-      this.prisma.visitorRegistration.count({ where: { status: 'CHECKED_IN' } }),
-      this.prisma.vehicle.count(),
-      this.prisma.vehicle.count({ where: { status: 'APPROVED' } }),
-      this.prisma.desk.count(),
-      this.prisma.desk.count({ where: { isAvailable: true } }),
-      this.prisma.meetingRoom.count(),
-      this.prisma.meetingRoom.count({ where: { isAvailable: true } }),
-      this.prisma.appointment.count(),
-      this.prisma.appointment.count({ where: { status: 'PENDING' } }),
-      this.prisma.appointment.count({ where: { status: 'APPROVED' } }),
+      this.client.from('visitor_registrations').select('*', { count: 'exact', head: true }),
+      this.client.from('visitor_registrations').select('*', { count: 'exact', head: true }).eq('status', 'PENDING'),
+      this.client.from('visitor_registrations').select('*', { count: 'exact', head: true }).eq('status', 'CHECKED_IN'),
+      this.client.from('vehicles').select('*', { count: 'exact', head: true }),
+      this.client.from('vehicles').select('*', { count: 'exact', head: true }).eq('status', 'APPROVED'),
+      this.client.from('desks').select('*', { count: 'exact', head: true }),
+      this.client.from('desks').select('*', { count: 'exact', head: true }).eq('isAvailable', true),
+      this.client.from('meeting_rooms').select('*', { count: 'exact', head: true }),
+      this.client.from('meeting_rooms').select('*', { count: 'exact', head: true }).eq('isAvailable', true),
+      this.client.from('appointments').select('*', { count: 'exact', head: true }),
+      this.client.from('appointments').select('*', { count: 'exact', head: true }).eq('status', 'PENDING'),
+      this.client.from('appointments').select('*', { count: 'exact', head: true }).eq('status', 'APPROVED'),
     ]);
 
     return {
-      visitors: {
-        total: totalVisitors,
-        pending: pendingVisitors,
-        checkedIn: checkedInVisitors,
-      },
-      vehicles: {
-        total: totalVehicles,
-        approved: approvedVehicles,
-      },
-      desks: {
-        total: totalDesks,
-        available: availableDesks,
-      },
-      meetingRooms: {
-        total: totalMeetingRooms,
-        available: availableMeetingRooms,
-      },
-      appointments: {
-        total: totalAppointments,
-        pending: pendingAppointments,
-        approved: approvedAppointments,
-      },
+      visitors: { total: totalVisitors || 0, pending: pendingVisitors || 0, checkedIn: checkedInVisitors || 0 },
+      vehicles: { total: totalVehicles || 0, approved: approvedVehicles || 0 },
+      desks: { total: totalDesks || 0, available: availableDesks || 0 },
+      meetingRooms: { total: totalMeetingRooms || 0, available: availableMeetingRooms || 0 },
+      appointments: { total: totalAppointments || 0, pending: pendingAppointments || 0, approved: approvedAppointments || 0 },
     };
   }
 
   async getRecentActivity(limit = 50) {
-    const auditLogs = await this.prisma.auditLog.findMany({
-      take: limit,
-      orderBy: {
-        createdAt: 'desc',
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            role: true,
-          },
-        },
-      },
-    });
+    const { data: auditLogs, error } = await this.client
+      .from('audit_logs')
+      .select('*, user:users!userId(id, firstName, lastName, email, role)')
+      .order('createdAt', { ascending: false })
+      .limit(limit);
 
+    if (error) throw error;
     return auditLogs;
   }
 
   async getVisitorAnalytics(startDate: Date, endDate: Date) {
-    const visitors = await this.prisma.visitorRegistration.findMany({
-      where: {
-        createdAt: {
-          gte: startDate,
-          lte: endDate,
-        },
-      },
-      select: {
-        status: true,
-        createdAt: true,
-        ministry: true,
-      },
-    });
+    const { data: visitors, error } = await this.client
+      .from('visitor_registrations')
+      .select('status, createdAt, ministry')
+      .gte('createdAt', startDate.toISOString())
+      .lte('createdAt', endDate.toISOString());
 
-    // Group by status
-    const statusCounts = visitors.reduce((acc, visitor) => {
-      acc[visitor.status] = (acc[visitor.status] || 0) + 1;
-      return acc;
-    }, {} as Record<string, number>);
+    if (error) throw error;
 
-    // Group by ministry
-    const ministryCounts = visitors.reduce((acc, visitor) => {
-      acc[visitor.ministry] = (acc[visitor.ministry] || 0) + 1;
-      return acc;
-    }, {} as Record<string, number>);
-
-    // Group by date
-    const dateCounts = visitors.reduce((acc, visitor) => {
-      const date = visitor.createdAt.toISOString().split('T')[0];
+    const statusCounts = visitors.reduce((acc, v) => { acc[v.status] = (acc[v.status] || 0) + 1; return acc; }, {} as any);
+    const ministryCounts = visitors.reduce((acc, v) => { acc[v.ministry] = (acc[v.ministry] || 0) + 1; return acc; }, {} as any);
+    const dateCounts = visitors.reduce((acc, v) => { 
+      const date = new Date(v.createdAt).toISOString().split('T')[0];
       acc[date] = (acc[date] || 0) + 1;
       return acc;
-    }, {} as Record<string, number>);
+    }, {} as any);
 
-    return {
-      statusCounts,
-      ministryCounts,
-      dateCounts,
-      total: visitors.length,
-    };
+    return { statusCounts, ministryCounts, dateCounts, total: visitors.length };
   }
 
   async getVehicleAnalytics(startDate: Date, endDate: Date) {
-    const verifications = await this.prisma.vehicleVerification.findMany({
-      where: {
-        entryTime: {
-          gte: startDate,
-          lte: endDate,
-        },
-      },
-      include: {
-        vehicle: {
-          select: {
-            ministry: true,
-            vehicleType: true,
-          },
-        },
-      },
+    const { data: verifications, error } = await this.client
+      .from('vehicle_verifications')
+      .select('*, vehicle:vehicles(ministry, vehicleType)')
+      .gte('entryTime', startDate.toISOString())
+      .lte('entryTime', endDate.toISOString());
+
+    if (error) throw error;
+
+    const ministryCounts = verifications.reduce((acc, v) => { 
+      const m = v.vehicle.ministry;
+      acc[m] = (acc[m] || 0) + 1;
+      return acc;
+    }, {} as any);
+
+    const typeCounts = verifications.reduce((acc, v) => { 
+      const t = v.vehicle.vehicleType;
+      acc[t] = (acc[t] || 0) + 1;
+      return acc;
+    }, {} as any);
+
+    return { ministryCounts, typeCounts, total: verifications.length };
+  }
+
+  async getOrganizations() {
+    const { data: orgs, error } = await this.client
+      .from('users')
+      .select('id, email, firstName, lastName, ministry, isVerified, isActive, createdAt')
+      .eq('role', 'MINISTRY_ADMIN')
+      .order('createdAt', { ascending: false });
+
+    if (error) throw error;
+    return orgs;
+  }
+
+  async verifyOrganization(id: string, isVerified: boolean) {
+    const { data, error } = await this.client
+      .from('users')
+      .update({ 
+        isVerified,
+        isActive: isVerified // Activate if verified, keep inactive if rejected (optional logic)
+      })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) throw error;
+    
+    // Create audit log
+    await this.client.from('audit_logs').insert({
+      action: isVerified ? 'ORGANIZATION_APPROVED' : 'ORGANIZATION_REJECTED',
+      userId: id, // Target user
+      // Note: Ideally we'd pass the performer ID here too, but for simplicity we log the target
     });
 
-    // Group by ministry
-    const ministryCounts = verifications.reduce((acc, verification) => {
-      const ministry = verification.vehicle.ministry;
-      acc[ministry] = (acc[ministry] || 0) + 1;
-      return acc;
-    }, {} as Record<string, number>);
+    return data;
+  }
 
-    // Group by vehicle type
-    const typeCounts = verifications.reduce((acc, verification) => {
-      const type = verification.vehicle.vehicleType;
-      acc[type] = (acc[type] || 0) + 1;
-      return acc;
-    }, {} as Record<string, number>);
+  async getOrganizationById(id: string) {
+    const { data: org, error } = await this.client
+      .from('users')
+      .select('id, email, firstName, lastName, phone, ministry, department, position, isVerified, isActive, createdAt')
+      .eq('id', id)
+      .single();
 
-    return {
-      ministryCounts,
-      typeCounts,
-      total: verifications.length,
-    };
+    if (error) throw error;
+    return org;
+  }
+
+  async updateOrganization(id: string, updateData: any) {
+    const { data, error } = await this.client
+      .from('users')
+      .update(updateData)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return data;
+  }
+
+  async deleteOrganization(id: string) {
+    const { error } = await this.client
+      .from('users')
+      .delete()
+      .eq('id', id);
+
+    if (error) throw error;
+    
+    await this.client.from('audit_logs').insert({
+      action: 'ORGANIZATION_DELETED',
+      userId: id,
+    });
+
+    return { success: true };
   }
 }
-

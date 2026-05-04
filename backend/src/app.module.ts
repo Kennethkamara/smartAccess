@@ -5,7 +5,6 @@ import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { join } from 'path';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { VisitorsModule } from './visitors/visitors.module';
@@ -17,12 +16,14 @@ import { AdminModule } from './admin/admin.module';
 import { BlockchainModule } from './blockchain/blockchain.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { WebSocketModule } from './websocket/websocket.module';
+import { SupabaseModule } from './supabase/supabase.module';
+
 
 /**
  * Resolve root .env file path.
  * When running from backend directory, navigate up one level to project root.
  */
-const rootEnvPath = join(process.cwd(), '..', '.env');
+const rootEnvPath = join(process.cwd(), '.env');
 
 /**
  * Root application module.
@@ -43,7 +44,6 @@ const rootEnvPath = join(process.cwd(), '..', '.env');
       },
     ]),
     // Feature modules
-    PrismaModule,
     AuthModule,
     UsersModule,
     VisitorsModule,
@@ -55,7 +55,9 @@ const rootEnvPath = join(process.cwd(), '..', '.env');
     BlockchainModule,
     NotificationsModule,
     WebSocketModule,
+    SupabaseModule,
   ],
+
   controllers: [AppController],
   providers: [
     AppService,

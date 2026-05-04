@@ -22,57 +22,13 @@ async function bootstrap() {
   // Set global API prefix for all routes
   app.setGlobalPrefix(apiPrefix);
 
-  // Configure CORS based on environment
-  if (nodeEnv === 'development') {
-    // Development: Allow localhost, loopback, and local network IPs
-    const allowedOrigins = corsOrigin 
-      ? corsOrigin.split(',').map(origin => origin.trim())
-      : [
-          'http://localhost:3000',
-          'http://localhost:3001',
-          'http://127.0.0.1:3000',
-          'http://127.0.0.1:3001',
-        ];
-    
-    logger.log(`CORS Configuration (Development): Allowed origins: ${allowedOrigins.join(', ')}`);
-    
-    app.enableCors({
-      origin: (origin, callback) => {
-        // Allow requests with no origin (mobile apps, curl, etc.)
-        if (!origin) return callback(null, true);
-        
-        // Check if origin is in explicitly allowed list
-        if (allowedOrigins.includes(origin)) {
-          return callback(null, true);
-        }
-        
-        // Allow localhost, loopback, and local network IPs with any port
-        const localhostPattern = /^http:\/\/localhost:\d+$/;
-        const loopbackPattern = /^http:\/\/127\.0\.0\.1:\d+$/;
-        const localNetworkPattern = /^http:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2[0-9]|3[01])\.\d+\.\d+):\d+$/;
-        
-        if (localhostPattern.test(origin) || 
-            loopbackPattern.test(origin) || 
-            localNetworkPattern.test(origin)) {
-          return callback(null, true);
-        }
-        
-        logger.warn(`CORS blocked origin: ${origin}`);
-        callback(new Error('Not allowed by CORS'));
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
-    });
-  } else {
-    // Production: Use strict CORS with configured origins only
-    app.enableCors({
-      origin: corsOrigin 
-        ? corsOrigin.split(',').map(origin => origin.trim())
-        : ['http://localhost:3000'],
-      credentials: true,
-    });
-  }
+  // Configure CORS
+  app.enableCors({
+    origin: true, // Reflect request origin (Permissive for dev)
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
 
   // Register global exception filter for consistent error handling
   app.useGlobalFilters(new AllExceptionsFilter());

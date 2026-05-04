@@ -16,7 +16,7 @@ import { UpdateVisitorStatusDto } from './dto/update-visitor-status.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { UserRole, VisitorStatus } from '@prisma/client';
+import { UserRole, VisitorStatus } from '../common/enums';
 
 @ApiTags('visitors')
 @Controller('visitors')

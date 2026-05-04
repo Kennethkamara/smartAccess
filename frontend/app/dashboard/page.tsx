@@ -1,29 +1,34 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/lib/store";
 import { useQuery } from "@tanstack/react-query";
 import api from "@/lib/api";
-import Navigation from "@/components/Navigation";
 import {
   Users,
   Building2,
   Calendar,
-  Car,
-  CalendarCheck,
   BarChart3,
-  TrendingUp,
   Clock,
   CheckCircle2,
   AlertCircle,
-  Video,
+  LayoutDashboard,
+  CalendarCheck,
+  PlusCircle,
+  ShieldCheck,
+  ArrowRight,
+  Filter,
+  XCircle,
+  User,
+  ArrowLeft
 } from "lucide-react";
 
 export default function DashboardPage() {
   const router = useRouter();
   const { user, token } = useAuthStore();
+  const [activeTab, setActiveTab] = useState("all");
 
   useEffect(() => {
     if (!token) {
@@ -34,153 +39,308 @@ export default function DashboardPage() {
   const { data: stats } = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: async () => {
-      if (user?.role === "SUPER_ADMIN" || user?.role === "MINISTRY_ADMIN") {
-        const res = await api.get("/admin/dashboard");
-        return res.data;
-      }
-      return null;
+      const res = await api.get("/admin/dashboard");
+      return res.data;
     },
     enabled: !!token && (user?.role === "SUPER_ADMIN" || user?.role === "MINISTRY_ADMIN"),
   });
 
   if (!token) return null;
 
+  // Render content based on role
+  const renderDashboard = () => {
+    switch (user?.role) {
+      case "SUPER_ADMIN":
+        return <SuperAdminView stats={stats} />;
+      case "MINISTRY_ADMIN":
+        return <AdminView organization={user.ministry || "Ministry"} stats={stats} />;
+      case "GOVERNMENT_EMPLOYEE":
+      case "STAFF":
+        return <StaffView department={user.department || "General"} />;
+      case "VISITOR":
+      default:
+        return <VisitorView />;
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 via-blue-50 to-indigo-50">
-      <Navigation />
-      
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
-        {/* Welcome Section */}
-        <div className="mb-6 sm:mb-8">
-          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-gray-900 mb-2">
-            Welcome back, {user?.firstName}! 👋
-          </h1>
-          <p className="text-base sm:text-lg text-gray-600">
-            Here's what's happening with your facilities today
-          </p>
+    <div className="min-h-screen bg-gray-50 flex">
+      {/* Sidebar - Desktop */}
+      <aside className="hidden lg:flex w-72 bg-white border-r border-gray-200 flex-col sticky top-0 h-screen">
+        <div className="p-8 border-b border-gray-50">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-200">
+              <Building2 className="text-white w-6 h-6" />
+            </div>
+            <span className="font-extrabold text-xl tracking-tight text-gray-900">Tenacity</span>
+          </div>
         </div>
 
-        {/* Stats Cards */}
-        {stats && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-            <StatCard
-              title="Total Visitors"
-              value={stats.visitors?.total || 0}
-              subtitle={`${stats.visitors?.checkedIn || 0} checked in`}
-              icon={Users}
-              gradient="from-blue-500 to-cyan-500"
-              trend="+12%"
-            />
-            <StatCard
-              title="Total Vehicles"
-              value={stats.vehicles?.total || 0}
-              subtitle={`${stats.vehicles?.approved || 0} approved`}
-              icon={Car}
-              gradient="from-green-500 to-emerald-500"
-              trend="+5%"
-            />
-            <StatCard
-              title="Available Desks"
-              value={stats.desks?.available || 0}
-              subtitle={`of ${stats.desks?.total || 0} total`}
-              icon={Building2}
-              gradient="from-purple-500 to-pink-500"
-              trend="+8%"
-            />
-            <StatCard
-              title="Appointments"
-              value={stats.appointments?.total || 0}
-              subtitle={`${stats.appointments?.pending || 0} pending`}
-              icon={CalendarCheck}
-              gradient="from-orange-500 to-red-500"
-              trend="+15%"
-            />
-          </div>
-        )}
+        <nav className="flex-1 p-6 space-y-2">
+          <SidebarItem icon={LayoutDashboard} label="Dashboard" href="/dashboard" active />
+          {user?.role === "VISITOR" && (
+            <>
+              <SidebarItem icon={Calendar} label="My Appointments" href="/appointments" />
+              <SidebarItem icon={PlusCircle} label="Book Appointment" href="/organizations" />
+              <SidebarItem icon={User} label="My Profile" href="/dashboard" />
+            </>
+          )}
+          {(user?.role === "STAFF" || user?.role === "GOVERNMENT_EMPLOYEE") && (
+            <>
+              <SidebarItem icon={CalendarCheck} label="Appointments" href="/appointments" />
+              <SidebarItem icon={User} label="Profile" href="/dashboard" />
+            </>
+          )}
+          {(user?.role === "SUPER_ADMIN" || user?.role === "MINISTRY_ADMIN") && (
+            <>
+              <SidebarItem icon={Users} label="Users" href="/admin" />
+              <SidebarItem icon={ShieldCheck} label="Organizations" href="/organizations" />
+              <SidebarItem icon={User} label="Profile" href="/dashboard" />
+            </>
+          )}
 
-        {/* Quick Actions */}
-        <div className="mb-6 sm:mb-8">
-          <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-4">Quick Actions</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-            <FeatureCard
-              title="Visitor Management"
-              description="Register and manage visitors"
-              href="/visitors"
-              icon={Users}
-              gradient="from-blue-500 to-cyan-500"
-            />
-            <FeatureCard
-              title="Desk Booking"
-              description="Book workspaces and desks"
-              href="/desks"
-              icon={Building2}
-              gradient="from-purple-500 to-pink-500"
-            />
-            <FeatureCard
-              title="Meeting Rooms"
-              description="Book meeting rooms"
-              href="/meetings"
-              icon={Calendar}
-              gradient="from-indigo-500 to-blue-500"
-            />
-            <FeatureCard
-              title="Online Meetings"
-              description="Schedule and join video conferences"
-              href="/online-meetings"
-              icon={Video}
-              gradient="from-pink-500 to-rose-500"
-            />
-            <FeatureCard
-              title="Vehicle Verification"
-              description="Verify vehicle entry"
-              href="/vehicles"
-              icon={Car}
-              gradient="from-green-500 to-emerald-500"
-            />
-            <FeatureCard
-              title="Appointments"
-              description="Schedule appointments"
-              href="/appointments"
-              icon={CalendarCheck}
-              gradient="from-orange-500 to-red-500"
-            />
-            {(user?.role === "SUPER_ADMIN" || user?.role === "MINISTRY_ADMIN") && (
-              <FeatureCard
-                title="Admin Dashboard"
-                description="System analytics and management"
-                href="/admin"
-                icon={BarChart3}
-                gradient="from-violet-500 to-purple-500"
-              />
+        </nav>
+
+        <div className="p-6 border-t border-gray-50">
+          <Link 
+            href="/" 
+            className="flex items-center space-x-3 px-4 py-3 rounded-xl text-gray-500 hover:bg-gray-50 hover:text-blue-600 transition-all font-bold mb-4"
+          >
+            <ArrowLeft className="w-5 h-5" />
+            <span className="text-sm">Back to Home</span>
+          </Link>
+          <div className="bg-blue-50 rounded-2xl p-4 flex items-center space-x-3">
+            <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center font-bold text-blue-600 shadow-sm">
+              {user?.firstName?.[0]}{user?.lastName?.[0]}
+            </div>
+            <div className="overflow-hidden">
+              <p className="text-sm font-bold text-gray-900 truncate">{user?.firstName} {user?.lastName}</p>
+              <p className="text-xs text-gray-500 truncate capitalize">{user?.role?.toLowerCase().replace("_", " ")}</p>
+            </div>
+          </div>
+        </div>
+
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="flex-1">
+        <header className="bg-white/80 backdrop-blur-md border-b border-gray-200 h-20 flex items-center px-8 sticky top-0 z-40">
+          <h2 className="text-xl font-bold text-gray-900">
+            {user?.role === "VISITOR" ? "Visitor Portal" : 
+             user?.role === "STAFF" ? "Staff Dashboard" :
+             user?.role === "MINISTRY_ADMIN" ? "Admin Management" : "System Control"}
+          </h2>
+        </header>
+
+        <div className="p-8">
+          {renderDashboard()}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// --- SUB-VIEWS ---
+
+function VisitorView() {
+  return (
+    <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-700">
+      {/* Metrics Row */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        <SummaryCard 
+          title="Upcoming Visit" 
+          value="01" 
+          subtitle="Confirmed for May 12" 
+          icon={Calendar} 
+          color="blue"
+        />
+        <SummaryCard 
+          title="Pending Review" 
+          value="02" 
+          subtitle="Awaiting official approval" 
+          icon={Clock} 
+          color="orange"
+        />
+        <SummaryCard 
+          title="Total History" 
+          value="18" 
+          subtitle="Visits since joining" 
+          icon={Users} 
+          color="indigo"
+        />
+      </div>
+
+      {/* Main Dashboard Actions */}
+      <div className="grid lg:grid-cols-3 gap-8">
+        <div className="lg:col-span-2 bg-white rounded-[2.5rem] shadow-2xl shadow-blue-100/50 border border-gray-100 overflow-hidden">
+          <div className="p-10 border-b border-gray-50 flex items-center justify-between">
+            <div>
+              <h3 className="text-2xl font-black text-gray-900 tracking-tight">Recent Appointments</h3>
+              <p className="text-sm text-gray-400 font-medium">Track your latest visit requests</p>
+            </div>
+            <Link 
+              href="/organizations" 
+              className="bg-blue-600 text-white px-6 py-3 rounded-2xl text-sm font-black hover:bg-blue-700 transition-all shadow-lg shadow-blue-100"
+            >
+              New Appointment
+            </Link>
+          </div>
+          <div className="p-0 overflow-x-auto">
+            <table className="w-full text-left">
+              <thead className="bg-gray-50 text-gray-400 text-[10px] font-black uppercase tracking-widest">
+                <tr>
+                  <th className="px-10 py-5">Facility</th>
+                  <th className="px-10 py-5">Date</th>
+                  <th className="px-10 py-5">Status</th>
+                  <th className="px-10 py-5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-50">
+                <AppointmentRow 
+                  org="Ministry of Education" 
+                  dept="Higher Education" 
+                  date="May 12, 10:00 AM" 
+                  status="APPROVED" 
+                />
+                <AppointmentRow 
+                  org="Ministry of Health" 
+                  dept="Public Health" 
+                  date="May 15, 02:00 PM" 
+                  status="PENDING" 
+                />
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="space-y-8">
+          <div className="bg-gradient-to-br from-indigo-600 to-blue-700 rounded-[2.5rem] p-10 text-white shadow-2xl shadow-blue-200">
+            <h4 className="text-xl font-black mb-2 tracking-tight">Need Assistance?</h4>
+            <p className="text-blue-100 text-sm mb-8 leading-relaxed">
+              Our facility support team is available 24/7 to help with your visit requirements.
+            </p>
+            <button className="w-full bg-white text-blue-600 py-4 rounded-2xl font-black text-sm hover:bg-blue-50 transition-all shadow-xl">
+              Contact Support
+            </button>
+          </div>
+
+          <div className="bg-white rounded-[2.5rem] p-10 border border-gray-100 shadow-xl">
+            <h4 className="text-gray-900 font-black mb-4 tracking-tight">Quick Security Tips</h4>
+            <ul className="space-y-4">
+              <li className="flex items-start space-x-3">
+                <div className="w-1.5 h-1.5 bg-blue-600 rounded-full mt-2"></div>
+                <p className="text-xs text-gray-500 leading-relaxed font-medium">Always bring a valid government-issued ID for verification.</p>
+              </li>
+              <li className="flex items-start space-x-3">
+                <div className="w-1.5 h-1.5 bg-blue-600 rounded-full mt-2"></div>
+                <p className="text-xs text-gray-500 leading-relaxed font-medium">Arrive 15 minutes before your scheduled time.</p>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+function StaffView({ department }: { department: string }) {
+  return (
+    <div className="space-y-8">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <SummaryCard title="Pending" value="08" subtitle="Needs review" icon={Clock} color="orange" />
+        <SummaryCard title="Today's Visits" value="05" subtitle="Expected today" icon={CalendarCheck} color="green" />
+        <SummaryCard title="Total Visits" value="124" subtitle="All time" icon={Users} color="blue" />
+      </div>
+
+      <div className="bg-white rounded-3xl shadow-sm border border-gray-100">
+        <div className="p-8 border-b border-gray-50 flex items-center justify-between">
+          <div>
+            <h3 className="text-xl font-bold text-gray-900">Pending Appointments</h3>
+            <p className="text-sm text-gray-500">Filtered by your department: <span className="font-bold text-blue-600">{department}</span></p>
+          </div>
+          <button className="flex items-center space-x-2 text-gray-600 bg-gray-50 px-4 py-2 rounded-xl text-sm font-bold">
+            <Filter className="w-4 h-4" />
+            <span>Filter</span>
+          </button>
+        </div>
+        <div className="p-8">
+          <div className="space-y-4">
+            <StaffAppointmentItem name="Alice Kamara" time="10:00 AM Today" reason="Passport Verification" />
+            <StaffAppointmentItem name="Musa Bangura" time="11:30 AM Today" reason="Meeting with Director" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminView({ organization, stats }: { organization: string, stats: any }) {
+  return (
+    <div className="space-y-8">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <SummaryCard title="Total Visitors" value={stats?.visitors?.total || 0} subtitle={organization} icon={Users} color="blue" />
+        <SummaryCard title="Pending Review" value={stats?.visitors?.pending || 0} subtitle="Awaiting approval" icon={AlertCircle} color="orange" />
+        <SummaryCard title="Vehicles" value={stats?.vehicles?.total || 0} subtitle="Registered vehicles" icon={Building2} color="indigo" />
+      </div>
+      
+      <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8">
+        <h3 className="text-xl font-bold text-gray-900 mb-6">Pending Staff Approvals</h3>
+        <div className="bg-gray-50 rounded-2xl p-6 text-center text-gray-500 italic">
+          No pending staff registrations at the moment.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SuperAdminView({ stats }: { stats: any }) {
+  const { data: activity } = useQuery({
+    queryKey: ["recent-activity"],
+    queryFn: async () => {
+      const res = await api.get("/admin/activity?limit=5");
+      return res.data;
+    },
+  });
+
+  return (
+    <div className="space-y-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <SummaryCard title="Total Visitors" value={stats?.visitors?.total || 0} subtitle="System-wide" icon={Building2} color="blue" />
+        <SummaryCard title="Total Users" value={stats?.visitors?.total + stats?.vehicles?.total || 0} subtitle="All accounts" icon={Users} color="indigo" />
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-8">
+        <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8">
+          <h3 className="text-xl font-bold text-gray-900 mb-4">Recent System Activity</h3>
+          <div className="space-y-4">
+            {activity?.length > 0 ? (
+              activity.map((log: any) => (
+                <div key={log.id} className="p-4 bg-gray-50 rounded-2xl flex items-center justify-between">
+                  <div>
+                    <p className="font-bold text-gray-900">{log.action.replace("_", " ")}</p>
+                    <p className="text-xs text-gray-500">{log.user?.firstName} {log.user?.lastName} • {new Date(log.createdAt).toLocaleDateString()}</p>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="p-4 bg-gray-50 rounded-2xl text-center text-gray-400 italic text-sm">
+                No recent activity recorded.
+              </div>
             )}
           </div>
         </div>
-
-        {/* Recent Activity */}
-        <div className="bg-white rounded-xl sm:rounded-2xl shadow-lg p-4 sm:p-6 border border-gray-100">
-          <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-4">Recent Activity</h2>
+        <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8">
+          <h3 className="text-xl font-bold text-gray-900 mb-4">Facility Status</h3>
           <div className="space-y-4">
-            <ActivityItem
-              icon={CheckCircle2}
-              title="Visitor checked in"
-              description="John Doe checked in at 10:30 AM"
-              time="2 hours ago"
-              color="text-green-600"
-            />
-            <ActivityItem
-              icon={Building2}
-              title="Desk booked"
-              description="Desk D-101 booked for today"
-              time="3 hours ago"
-              color="text-blue-600"
-            />
-            <ActivityItem
-              icon={Calendar}
-              title="Meeting scheduled"
-              description="Conference Room A booked for tomorrow"
-              time="5 hours ago"
-              color="text-purple-600"
-            />
+            <div className="flex justify-between items-center text-sm">
+              <span className="text-gray-500 font-medium">Meeting Rooms Available</span>
+              <span className="font-black text-blue-600">{stats?.meetingRooms?.available} / {stats?.meetingRooms?.total}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm">
+              <span className="text-gray-500 font-medium">Desks Available</span>
+              <span className="font-black text-indigo-600">{stats?.desks?.available} / {stats?.desks?.total}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -188,92 +348,86 @@ export default function DashboardPage() {
   );
 }
 
-function StatCard({
-  title,
-  value,
-  subtitle,
-  icon: Icon,
-  gradient,
-  trend,
-}: {
-  title: string;
-  value: number;
-  subtitle: string;
-  icon: any;
-  gradient: string;
-  trend?: string;
-}) {
-  return (
-    <div className="bg-white rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-lg border border-gray-100 hover:shadow-xl transition-all duration-300 hover:-translate-y-1">
-      <div className="flex items-start justify-between mb-3 sm:mb-4">
-        <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-lg sm:rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center`}>
-          <Icon className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
-        </div>
-        {trend && (
-          <div className="flex items-center space-x-1 text-green-600 bg-green-50 px-2 py-1 rounded-lg">
-            <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4" />
-            <span className="text-xs sm:text-sm font-semibold">{trend}</span>
-          </div>
-        )}
-      </div>
-      <h3 className="text-xs sm:text-sm font-medium text-gray-600 mb-1">{title}</h3>
-      <p className="text-2xl sm:text-3xl font-bold text-gray-900 mb-1">{value.toLocaleString()}</p>
-      <p className="text-xs sm:text-sm text-gray-500">{subtitle}</p>
-    </div>
-  );
-}
+// --- UI COMPONENTS ---
 
-function FeatureCard({
-  title,
-  description,
-  href,
-  icon: Icon,
-  gradient,
-}: {
-  title: string;
-  description: string;
-  href: string;
-  icon: any;
-  gradient: string;
-}) {
+function SidebarItem({ icon: Icon, label, href = "#", active = false }: { icon: any, label: string, href?: string, active?: boolean }) {
   return (
-    <Link href={href}>
-      <div className="group bg-white rounded-lg sm:rounded-xl p-4 sm:p-6 shadow-md hover:shadow-xl transition-all duration-300 border border-gray-100 hover:border-transparent hover:-translate-y-1">
-        <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-lg bg-gradient-to-br ${gradient} flex items-center justify-center mb-3 sm:mb-4 group-hover:scale-110 transition-transform duration-300`}>
-          <Icon className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
-        </div>
-        <h3 className="text-base sm:text-lg font-bold text-gray-900 mb-2 group-hover:text-blue-600 transition-colors">
-          {title}
-        </h3>
-        <p className="text-xs sm:text-sm text-gray-600">{description}</p>
-      </div>
+    <Link 
+      href={href}
+      className={`flex items-center space-x-3 px-4 py-3 rounded-xl transition-all font-bold ${
+        active 
+          ? "bg-blue-600 text-white shadow-lg shadow-blue-100" 
+          : "text-gray-500 hover:bg-gray-50 hover:text-blue-600"
+      }`}
+    >
+      <Icon className="w-5 h-5" />
+      <span className="text-sm">{label}</span>
     </Link>
   );
 }
 
-function ActivityItem({
-  icon: Icon,
-  title,
-  description,
-  time,
-  color,
-}: {
-  icon: any;
-  title: string;
-  description: string;
-  time: string;
-  color: string;
-}) {
+function SummaryCard({ title, value, subtitle, icon: Icon, color }: { title: string, value: string, subtitle: string, icon: any, color: string }) {
+  const colors = {
+    blue: "bg-blue-600 shadow-blue-100",
+    indigo: "bg-indigo-600 shadow-indigo-100",
+    green: "bg-green-600 shadow-green-100",
+    orange: "bg-orange-600 shadow-orange-100"
+  };
+  
   return (
-    <div className="flex items-start space-x-3 sm:space-x-4 p-3 sm:p-4 rounded-lg hover:bg-gray-50 transition-colors">
-      <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-lg bg-gray-100 flex items-center justify-center flex-shrink-0 ${color}`}>
-        <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+    <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 flex items-center space-x-6 hover:shadow-md transition-shadow">
+      <div className={`w-16 h-16 rounded-2xl flex items-center justify-center text-white shadow-xl ${colors[color as keyof typeof colors]}`}>
+        <Icon className="w-8 h-8" />
       </div>
-      <div className="flex-1 min-w-0">
-        <h4 className="text-sm sm:text-base font-semibold text-gray-900">{title}</h4>
-        <p className="text-xs sm:text-sm text-gray-600 truncate">{description}</p>
-        <p className="text-xs text-gray-500 mt-1">{time}</p>
+      <div>
+        <p className="text-sm font-bold text-gray-500 uppercase tracking-wider">{title}</p>
+        <p className="text-4xl font-black text-gray-900">{value}</p>
+        <p className="text-sm text-gray-400">{subtitle}</p>
       </div>
     </div>
   );
 }
+
+function AppointmentRow({ org, dept, date, status }: { org: string, dept: string, date: string, status: string }) {
+  const statusStyles = {
+    APPROVED: "bg-green-50 text-green-700",
+    PENDING: "bg-orange-50 text-orange-700",
+    REJECTED: "bg-red-50 text-red-700",
+    COMPLETED: "bg-blue-50 text-blue-700"
+  };
+
+  return (
+    <tr className="hover:bg-gray-50/50 transition-colors">
+      <td className="px-8 py-5 font-bold text-gray-900">{org}</td>
+      <td className="px-8 py-5 text-gray-600">{dept}</td>
+      <td className="px-8 py-5 text-gray-600">{date}</td>
+      <td className="px-8 py-5">
+        <span className={`px-3 py-1 rounded-lg text-xs font-black tracking-wider ${statusStyles[status as keyof typeof statusStyles]}`}>
+          {status}
+        </span>
+      </td>
+      <td className="px-8 py-5 text-blue-600 font-bold hover:underline cursor-pointer">Details</td>
+    </tr>
+  );
+}
+
+function StaffAppointmentItem({ name, time, reason }: { name: string, time: string, reason: string }) {
+  return (
+    <div className="p-4 bg-gray-50 rounded-2xl flex items-center justify-between border border-gray-100 hover:border-blue-200 transition-colors">
+      <div className="flex items-center space-x-4">
+        <div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center font-bold text-gray-900 shadow-sm border border-gray-100">
+          {name[0]}
+        </div>
+        <div>
+          <p className="font-bold text-gray-900">{name}</p>
+          <p className="text-xs text-gray-500">{time} • {reason}</p>
+        </div>
+      </div>
+      <div className="flex space-x-2">
+        <button className="bg-white text-green-600 p-2 rounded-lg shadow-sm hover:bg-green-50"><CheckCircle2 className="w-5 h-5" /></button>
+        <button className="bg-white text-red-600 p-2 rounded-lg shadow-sm hover:bg-red-50"><XCircle className="w-5 h-5" /></button>
+      </div>
+    </div>
+  );
+}
+

@@ -1,15 +1,14 @@
-import { Controller, Get, UseGuards, Query } from '@nestjs/common';
+import { Controller, Get, Patch, Delete, Param, Body, UseGuards, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { AdminService } from './admin.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { UserRole } from '@prisma/client';
+import { UserRole } from '../common/enums';
 
 @ApiTags('admin')
 @Controller('admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(UserRole.SUPER_ADMIN, UserRole.MINISTRY_ADMIN)
 @ApiBearerAuth()
 export class AdminController {
   constructor(private readonly adminService: AdminService) {}
@@ -47,6 +46,47 @@ export class AdminController {
     @Query('endDate') endDate: string,
   ) {
     return this.adminService.getVehicleAnalytics(new Date(startDate), new Date(endDate));
+  }
+
+  @Get('organizations')
+  // @Roles(UserRole.SUPER_ADMIN, UserRole.MINISTRY_ADMIN)
+  @ApiOperation({ summary: 'Get all organizations' })
+  async getOrganizations() {
+    return this.adminService.getOrganizations();
+  }
+
+  @Patch('organizations/:id/verify')
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Verify or reject an organization' })
+  async verifyOrganization(
+    @Param('id') id: string,
+    @Body('isVerified') isVerified: boolean,
+  ) {
+    return this.adminService.verifyOrganization(id, isVerified);
+  }
+
+  @Get('organizations/:id')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MINISTRY_ADMIN)
+  @ApiOperation({ summary: 'Get organization details' })
+  async getOrganizationById(@Param('id') id: string) {
+    return this.adminService.getOrganizationById(id);
+  }
+
+  @Patch('organizations/:id')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MINISTRY_ADMIN)
+  @ApiOperation({ summary: 'Update organization details' })
+  async updateOrganization(
+    @Param('id') id: string,
+    @Body() updateData: any,
+  ) {
+    return this.adminService.updateOrganization(id, updateData);
+  }
+
+  @Delete('organizations/:id')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MINISTRY_ADMIN)
+  @ApiOperation({ summary: 'Delete an organization' })
+  async deleteOrganization(@Param('id') id: string) {
+    return this.adminService.deleteOrganization(id);
   }
 }
 

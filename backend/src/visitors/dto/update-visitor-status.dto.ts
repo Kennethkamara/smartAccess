@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEnum, IsOptional, IsString } from 'class-validator';
-import { VisitorStatus } from '@prisma/client';
+import { VisitorStatus } from '../../common/enums';
 
 export class UpdateVisitorStatusDto {
   @ApiProperty({ enum: VisitorStatus })

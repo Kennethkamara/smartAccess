@@ -1,113 +1,101 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { SupabaseService } from '../supabase/supabase.service';
 import { QrCodeService } from '../qr-code/qr-code.service';
 import { BlockchainService } from '../blockchain/blockchain.service';
 import { FacilityWebSocketGateway } from '../websocket/websocket.gateway';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { VerifyVehicleDto } from './dto/verify-vehicle.dto';
-import { VehicleStatus } from '@prisma/client';
 
 @Injectable()
 export class VehiclesService {
   constructor(
-    private prisma: PrismaService,
+    private supabaseService: SupabaseService,
     private qrCodeService: QrCodeService,
     private blockchainService: BlockchainService,
     private wsGateway: FacilityWebSocketGateway,
   ) {}
 
+  private get client() {
+    return this.supabaseService.getClient();
+  }
+
   async create(createVehicleDto: CreateVehicleDto) {
-    // Generate QR code
     const qrData = {
       licensePlate: createVehicleDto.licensePlate,
-      vehicleId: null, // Will be set after creation
+      vehicleId: null,
       timestamp: new Date().toISOString(),
     };
 
     const qrCode = await this.qrCodeService.generateQRCode(JSON.stringify(qrData));
 
-    const vehicle = await this.prisma.vehicle.create({
-      data: {
+    const { data: vehicle, error } = await this.client
+      .from('vehicles')
+      .insert({
         ...createVehicleDto,
         qrCode,
-        status: VehicleStatus.PENDING,
-      },
-    });
+        status: 'PENDING',
+      })
+      .select()
+      .single();
 
-    // Update QR code with vehicle ID
-    const updatedQrData = {
-      ...qrData,
-      vehicleId: vehicle.id,
-    };
+    if (error) throw new BadRequestException(error.message);
+
+    const updatedQrData = { ...qrData, vehicleId: vehicle.id };
     const updatedQrCode = await this.qrCodeService.generateQRCode(JSON.stringify(updatedQrData));
 
-    await this.prisma.vehicle.update({
-      where: { id: vehicle.id },
-      data: { qrCode: updatedQrCode },
-    });
+    const { data: finalVehicle } = await this.client
+      .from('vehicles')
+      .update({ qrCode: updatedQrCode })
+      .eq('id', vehicle.id)
+      .select()
+      .single();
 
-    return {
-      ...vehicle,
-      qrCode: updatedQrCode,
-    };
+    return finalVehicle;
   }
 
-  async findAll(filters?: { status?: VehicleStatus; ministry?: string }) {
-    const where: any = {};
+  async findAll(filters?: { status?: string; ministry?: string }) {
+    let query = this.client.from('vehicles').select('*');
 
-    if (filters?.status) {
-      where.status = filters.status;
-    }
+    if (filters?.status) query = query.eq('status', filters.status);
+    if (filters?.ministry) query = query.eq('ministry', filters.ministry);
 
-    if (filters?.ministry) {
-      where.ministry = filters.ministry;
-    }
-
-    return this.prisma.vehicle.findMany({
-      where,
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
+    const { data, error } = await query.order('createdAt', { ascending: false });
+    if (error) throw error;
+    return data;
   }
 
   async findOne(id: string) {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id },
-      include: {
-        verifications: {
-          orderBy: {
-            entryTime: 'desc',
-          },
-          take: 10,
-        },
-      },
-    });
+    const { data: vehicle, error } = await this.client
+      .from('vehicles')
+      .select('*, verifications:vehicle_verifications(*)')
+      .eq('id', id)
+      .single();
 
-    if (!vehicle) {
-      throw new NotFoundException('Vehicle not found');
-    }
-
+    if (error || !vehicle) throw new NotFoundException('Vehicle not found');
     return vehicle;
   }
 
   async findByLicensePlate(licensePlate: string) {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { licensePlate },
-    });
+    const { data: vehicle, error } = await this.client
+      .from('vehicles')
+      .select('*')
+      .eq('licensePlate', licensePlate)
+      .single();
 
-    if (!vehicle) {
-      throw new NotFoundException('Vehicle not found');
-    }
-
+    if (error || !vehicle) throw new NotFoundException('Vehicle not found');
     return vehicle;
   }
 
-  async updateStatus(id: string, status: VehicleStatus) {
-    return this.prisma.vehicle.update({
-      where: { id },
-      data: { status },
-    });
+  async updateStatus(id: string, status: string) {
+    const { data, error } = await this.client
+      .from('vehicles')
+      .update({ status })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return data;
   }
 
   async verifyEntry(verifyDto: VerifyVehicleDto, securityPersonnelId: string) {
@@ -116,52 +104,35 @@ export class VehiclesService {
     if (verifyDto.licensePlate) {
       vehicle = await this.findByLicensePlate(verifyDto.licensePlate);
     } else if (verifyDto.qrCode) {
-      try {
-        const qrData = JSON.parse(await this.qrCodeService.verifyQRCode(verifyDto.qrCode));
-        vehicle = await this.prisma.vehicle.findUnique({
-          where: { id: qrData.vehicleId },
-        });
-
-        if (!vehicle) {
-          throw new NotFoundException('Vehicle not found');
-        }
-      } catch (error) {
-        throw new BadRequestException('Invalid QR code');
-      }
+      const qrData = JSON.parse(await this.qrCodeService.verifyQRCode(verifyDto.qrCode));
+      vehicle = await this.findOne(qrData.vehicleId);
     } else {
       throw new BadRequestException('Either license plate or QR code must be provided');
     }
 
-    if (vehicle.status !== VehicleStatus.APPROVED) {
+    if (vehicle.status !== 'APPROVED') {
       throw new BadRequestException(`Vehicle status is ${vehicle.status}. Only approved vehicles can enter.`);
     }
 
-    // Check if vehicle has expired registration
-    if (vehicle.expiryDate && new Date() > vehicle.expiryDate) {
-      throw new BadRequestException('Vehicle registration has expired');
-    }
-
-    // Create verification record
-    const verification = await this.prisma.vehicleVerification.create({
-      data: {
+    const { data: verification, error } = await this.client
+      .from('vehicle_verifications')
+      .insert({
         vehicleId: vehicle.id,
         verifiedBy: securityPersonnelId,
         entryTime: new Date(),
         purpose: verifyDto.purpose,
         notes: verifyDto.notes,
-      },
-      include: {
-        vehicle: true,
-      },
-    });
+      })
+      .select('*, vehicle:vehicles(*)')
+      .single();
 
-    // Update last verified timestamp
-    await this.prisma.vehicle.update({
-      where: { id: vehicle.id },
-      data: { lastVerifiedAt: new Date() },
-    });
+    if (error) throw new BadRequestException(error.message);
 
-    // Log to blockchain
+    await this.client
+      .from('vehicles')
+      .update({ lastVerifiedAt: new Date() })
+      .eq('id', vehicle.id);
+
     const txHash = await this.blockchainService.logEvent({
       eventType: 'VEHICLE_ENTRY',
       entityType: 'VehicleVerification',
@@ -174,75 +145,56 @@ export class VehiclesService {
       },
     });
 
-    await this.prisma.vehicleVerification.update({
-      where: { id: verification.id },
-      data: { blockchainTxHash: txHash },
+    await this.client
+      .from('vehicle_verifications')
+      .update({ blockchainTxHash: txHash })
+      .eq('id', verification.id);
+
+    await this.client.from('audit_logs').insert({
+      userId: securityPersonnelId,
+      action: 'VEHICLE_ENTRY',
+      entityType: 'Vehicle',
+      entityId: vehicle.id,
+      blockchainTxHash: txHash,
+      details: { licensePlate: vehicle.licensePlate }
     });
 
-    // Create audit log
-    await this.prisma.auditLog.create({
-      data: {
-        userId: securityPersonnelId,
-        action: 'VEHICLE_ENTRY',
-        entityType: 'Vehicle',
-        entityId: vehicle.id,
-        details: {
-          licensePlate: vehicle.licensePlate,
-          timestamp: new Date().toISOString(),
-        },
-        blockchainTxHash: txHash,
-      },
-    });
-
-    // Broadcast via WebSocket
     this.wsGateway.broadcastVehicleEvent('vehicle-entry', verification);
-
     return verification;
   }
 
   async verifyExit(verificationId: string, securityPersonnelId: string) {
-    const verification = await this.prisma.vehicleVerification.findUnique({
-      where: { id: verificationId },
-    });
+    const { data: verification, error: findError } = await this.client
+      .from('vehicle_verifications')
+      .select('*')
+      .eq('id', verificationId)
+      .single();
 
-    if (!verification) {
-      throw new NotFoundException('Verification record not found');
-    }
+    if (findError || !verification) throw new NotFoundException('Verification record not found');
+    if (verification.exitTime) throw new BadRequestException('Vehicle has already exited');
 
-    if (verification.exitTime) {
-      throw new BadRequestException('Vehicle has already exited');
-    }
+    const { data: updated, error: updateError } = await this.client
+      .from('vehicle_verifications')
+      .update({ exitTime: new Date() })
+      .eq('id', verificationId)
+      .select('*, vehicle:vehicles(*)')
+      .single();
 
-    const updated = await this.prisma.vehicleVerification.update({
-      where: { id: verificationId },
-      data: {
-        exitTime: new Date(),
-      },
-      include: {
-        vehicle: true,
-      },
-    });
+    if (updateError) throw updateError;
 
-    // Log to blockchain
     const txHash = await this.blockchainService.logEvent({
       eventType: 'VEHICLE_EXIT',
       entityType: 'VehicleVerification',
       entityId: verificationId,
-      details: {
-        vehicleId: verification.vehicleId,
-        timestamp: new Date().toISOString(),
-      },
+      details: { vehicleId: verification.vehicleId, timestamp: new Date().toISOString() },
     });
 
-    await this.prisma.vehicleVerification.update({
-      where: { id: verificationId },
-      data: { blockchainTxHash: txHash },
-    });
+    await this.client
+      .from('vehicle_verifications')
+      .update({ blockchainTxHash: txHash })
+      .eq('id', verificationId);
 
-    // Broadcast via WebSocket
     this.wsGateway.broadcastVehicleEvent('vehicle-exit', updated);
-
     return updated;
   }
 }
-

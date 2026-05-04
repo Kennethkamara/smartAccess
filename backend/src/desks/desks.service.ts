@@ -1,198 +1,138 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { SupabaseService } from '../supabase/supabase.service';
 import { BlockchainService } from '../blockchain/blockchain.service';
 import { FacilityWebSocketGateway } from '../websocket/websocket.gateway';
 import { CreateDeskDto } from './dto/create-desk.dto';
 import { CreateDeskBookingDto } from './dto/create-desk-booking.dto';
-import { BookingStatus } from '@prisma/client';
 
 @Injectable()
 export class DesksService {
   constructor(
-    private prisma: PrismaService,
+    private supabaseService: SupabaseService,
     private blockchainService: BlockchainService,
     private wsGateway: FacilityWebSocketGateway,
   ) {}
 
+  private get client() {
+    return this.supabaseService.getClient();
+  }
+
   async createDesk(createDeskDto: CreateDeskDto) {
-    return this.prisma.desk.create({
-      data: createDeskDto,
-    });
+    const { data, error } = await this.client
+      .from('desks')
+      .insert(createDeskDto)
+      .select()
+      .single();
+
+    if (error) throw new BadRequestException(error.message);
+    return data;
   }
 
   async findAllDesks(available?: boolean) {
-    const where = available !== undefined ? { isAvailable: available } : {};
-    return this.prisma.desk.findMany({
-      where,
-      include: {
-        _count: {
-          select: {
-            bookings: {
-              where: {
-                status: 'CONFIRMED',
-                bookingDate: {
-                  gte: new Date(),
-                },
-              },
-            },
-          },
-        },
-      },
-    });
+    let query = this.client.from('desks').select('*');
+    if (available !== undefined) query = query.eq('isAvailable', available);
+
+    const { data, error } = await query;
+    if (error) throw error;
+    return data;
   }
 
   async findOneDesk(id: string) {
-    const desk = await this.prisma.desk.findUnique({
-      where: { id },
-      include: {
-        bookings: {
-          where: {
-            status: 'CONFIRMED',
-            bookingDate: {
-              gte: new Date(),
-            },
-          },
-          orderBy: {
-            bookingDate: 'asc',
-          },
-        },
-      },
-    });
+    const { data, error } = await this.client
+      .from('desks')
+      .select('*, bookings:desk_bookings(*)')
+      .eq('id', id)
+      .eq('desk_bookings.status', 'CONFIRMED')
+      .single();
 
-    if (!desk) {
-      throw new NotFoundException('Desk not found');
-    }
-
-    return desk;
+    if (error || !data) throw new NotFoundException('Desk not found');
+    return data;
   }
 
   async createBooking(createBookingDto: CreateDeskBookingDto, userId: string) {
-    const desk = await this.prisma.desk.findUnique({
-      where: { id: createBookingDto.deskId },
-    });
+    const { data: desk } = await this.client
+      .from('desks')
+      .select('*')
+      .eq('id', createBookingDto.deskId)
+      .single();
 
-    if (!desk) {
-      throw new NotFoundException('Desk not found');
-    }
+    if (!desk) throw new NotFoundException('Desk not found');
+    if (!desk.isAvailable) throw new BadRequestException('Desk is not available');
 
-    if (!desk.isAvailable) {
-      throw new BadRequestException('Desk is not available');
-    }
+    const { data: conflict } = await this.client
+      .from('desk_bookings')
+      .select('id')
+      .eq('deskId', createBookingDto.deskId)
+      .eq('status', 'CONFIRMED')
+      .eq('bookingDate', createBookingDto.bookingDate)
+      .or(`startTime.lte.${createBookingDto.endTime},endTime.gte.${createBookingDto.startTime}`)
+      .limit(1);
 
-    // Check for conflicts
-    const conflictingBooking = await this.prisma.deskBooking.findFirst({
-      where: {
-        deskId: createBookingDto.deskId,
-        status: 'CONFIRMED',
-        bookingDate: createBookingDto.bookingDate,
-        OR: [
-          {
-            startTime: {
-              lte: createBookingDto.endTime,
-            },
-            endTime: {
-              gte: createBookingDto.startTime,
-            },
-          },
-        ],
-      },
-    });
-
-    if (conflictingBooking) {
+    if (conflict && conflict.length > 0) {
       throw new BadRequestException('Desk is already booked for this time slot');
     }
 
-    const booking = await this.prisma.deskBooking.create({
-      data: {
+    const { data: booking, error: createError } = await this.client
+      .from('desk_bookings')
+      .insert({
         userId,
         deskId: createBookingDto.deskId,
         bookingDate: createBookingDto.bookingDate,
         startTime: createBookingDto.startTime,
         endTime: createBookingDto.endTime,
-        priority: createBookingDto.priority || 0,
         status: 'CONFIRMED',
-      },
-      include: {
-        desk: true,
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
-      },
-    });
+      })
+      .select('*, desk:desks(*), user:users!userId(id, email, firstName, lastName)')
+      .single();
 
-    // Log to blockchain
+    if (createError) throw new BadRequestException(createError.message);
+
     const txHash = await this.blockchainService.logEvent({
       eventType: 'DESK_BOOKED',
       entityType: 'DeskBooking',
       entityId: booking.id,
-      details: {
-        userId,
-        deskId: createBookingDto.deskId,
-        bookingDate: createBookingDto.bookingDate,
-      },
+      details: { userId, deskId: createBookingDto.deskId, bookingDate: createBookingDto.bookingDate },
     });
 
-    await this.prisma.deskBooking.update({
-      where: { id: booking.id },
-      data: { blockchainTxHash: txHash },
-    });
+    await this.client
+      .from('desk_bookings')
+      .update({ blockchainTxHash: txHash })
+      .eq('id', booking.id);
 
-    // Broadcast real-time update
     this.wsGateway.broadcastDeskEvent('booking-created', booking);
-
     return booking;
   }
 
   async getUserBookings(userId: string) {
-    return this.prisma.deskBooking.findMany({
-      where: { userId },
-      include: {
-        desk: true,
-      },
-      orderBy: {
-        bookingDate: 'desc',
-      },
-    });
+    const { data, error } = await this.client
+      .from('desk_bookings')
+      .select('*, desk:desks(*)')
+      .eq('userId', userId)
+      .order('bookingDate', { ascending: false });
+
+    if (error) throw error;
+    return data;
   }
 
   async cancelBooking(bookingId: string, userId: string) {
-    const booking = await this.prisma.deskBooking.findUnique({
-      where: { id: bookingId },
-    });
+    const { data: booking } = await this.client
+      .from('desk_bookings')
+      .select('userId')
+      .eq('id', bookingId)
+      .single();
 
-    if (!booking) {
-      throw new NotFoundException('Booking not found');
-    }
+    if (!booking) throw new NotFoundException('Booking not found');
+    if (booking.userId !== userId) throw new BadRequestException('Unauthorized');
 
-    if (booking.userId !== userId) {
-      throw new BadRequestException('You can only cancel your own bookings');
-    }
+    const { data, error } = await this.client
+      .from('desk_bookings')
+      .update({ status: 'CANCELLED' })
+      .eq('id', bookingId)
+      .select('*, desk:desks(*), user:users!userId(id, email, firstName, lastName)')
+      .single();
 
-    const cancelled = await this.prisma.deskBooking.update({
-      where: { id: bookingId },
-      data: { status: 'CANCELLED' },
-      include: {
-        desk: true,
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
-      },
-    });
-
-    // Broadcast real-time update
-    this.wsGateway.broadcastDeskEvent('booking-cancelled', cancelled);
-
-    return cancelled;
+    if (error) throw error;
+    this.wsGateway.broadcastDeskEvent('booking-cancelled', data);
+    return data;
   }
 }
-
